@@ -353,7 +353,7 @@ def create_face_landmarker(model_path):
     options = mp.tasks.vision.FaceLandmarkerOptions(
         base_options=base_options,
         running_mode=mp.tasks.vision.RunningMode.VIDEO,
-        num_faces=1,
+        num_faces=4,
         min_face_detection_confidence=0.6,
         min_face_presence_confidence=0.6,
         min_tracking_confidence=0.6,
@@ -538,6 +538,47 @@ def draw_pose_axes(frame, pose, frame_w, frame_h):
     cv2.line(frame, origin, x_axis, (0, 0, 255), 2)
     cv2.line(frame, origin, y_axis, (0, 255, 0), 2)
     cv2.line(frame, origin, z_axis, (255, 0, 0), 2)
+
+
+def draw_face_id_box(frame, landmarks, frame_w, frame_h, person_id=1, is_target=True):
+    """Draw bounding box and Person ID badge over detected face."""
+    xs = [lm.x * frame_w for lm in landmarks]
+    ys = [lm.y * frame_h for lm in landmarks]
+
+    xmin, xmax = int(min(xs)), int(max(xs))
+    ymin, ymax = int(min(ys)), int(max(ys))
+
+    pad_w = int((xmax - xmin) * 0.1)
+    pad_h = int((ymax - ymin) * 0.15)
+    xmin = max(0, xmin - pad_w)
+    xmax = min(frame_w, xmax + pad_w)
+    ymin = max(0, ymin - pad_h)
+    ymax = min(frame_h, ymax + pad_h)
+
+    color = (0, 255, 0) if is_target else (255, 180, 0)
+
+    # Bounding box
+    cv2.rectangle(frame, (xmin, ymin), (xmax, ymax), color, 2)
+
+    # Person ID Badge Banner
+    label = f"ID: Person #{person_id}"
+    if is_target:
+        label += " [TRACKING]"
+
+    (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 2)
+    badge_y1 = max(0, ymin - th - 10)
+    badge_y2 = ymin
+    cv2.rectangle(frame, (xmin, badge_y1), (xmin + tw + 12, badge_y2), color, -1)
+    cv2.putText(
+        frame,
+        label,
+        (xmin + 6, max(th + 2, ymin - 4)),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.55,
+        (0, 0, 0),
+        2,
+        cv2.LINE_AA,
+    )
 
 
 def put_status_lines(frame, lines, origin=(20, 30)):
@@ -1143,23 +1184,25 @@ def main():
                     pose = None
 
                     if results.face_landmarks:
-                        face_lm = results.face_landmarks[0]
-                        pose = estimate_head_pose(face_lm, frame_w, frame_h)
                         state.last_face_seen_time = now
 
+                        # Draw ID badges for all detected persons
+                        for idx, face_lm in enumerate(results.face_landmarks):
+                            draw_face_id_box(frame, face_lm, frame_w, frame_h, person_id=idx+1, is_target=(idx == 0))
+
+                        # Target the primary face (person #1) for servo tracking
+                        primary_face = results.face_landmarks[0]
+                        pose = estimate_head_pose(primary_face, frame_w, frame_h)
+
                         # Compute face center in pixel coordinates (using nose landmark #1)
-                        bcx = face_lm[1].x * frame_w
-                        bcy = face_lm[1].y * frame_h
+                        bcx = primary_face[1].x * frame_w
+                        bcy = primary_face[1].y * frame_h
 
                         # Map frame coordinates directly to 0..180 servo range
-                        # Frame center (w/2, h/2) -> Servo (90, 90)
-                        # X-axis: 0 (left) -> 90 + FOV_X/2, w (right) -> 90 - FOV_X/2
-                        # Y-axis: 0 (top) -> 90 - FOV_Y/2, h (bottom) -> 90 + FOV_Y/2
-                        
                         norm_x = (bcx - (frame_w / 2.0)) / (frame_w / 2.0)  # -1.0 (left) to +1.0 (right)
                         norm_y = (bcy - (frame_h / 2.0)) / (frame_h / 2.0)  # -1.0 (top) to +1.0 (bottom)
 
-                        # FOV mapping angles (e.g. 45 degrees pan range left/right, 35 degrees tilt up/down)
+                        # FOV mapping angles
                         raw_pan = HOME_PAN + (norm_x * 45.0 * pan_direction)
                         raw_tilt = HOME_TILT + (norm_y * 35.0 * tilt_direction)
 
@@ -1172,9 +1215,9 @@ def main():
                             draw_pose_axes(frame, pose, frame_w, frame_h)
 
                         status_lines = [
+                            f"Assigned ID: Person #1 [TARGET] (Total Faces: {len(results.face_landmarks)})",
                             f"Face Center: X={int(bcx)} Y={int(bcy)} | Norm: X={norm_x:+.2f} Y={norm_y:+.2f}",
                             f"Target Servo: X{target_pan} Y{target_tilt}",
-                            "MediaPipe: 1-to-1 Frame Tracking",
                         ]
                     else:
                         if state.last_face_seen_time is not None and (now - state.last_face_seen_time) > FACE_LOST_RESET_SEC:
